@@ -29,11 +29,10 @@ jobs:
             throw "sdkmanager not found at: $sdkmanager"
           }
           ("y`n" * 30) | & $sdkmanager --licenses | Out-Null
-          & $sdkmanager `
-            'platforms;android-37' `
-            'build-tools;36.0.0' `
-            'ndk;29.0.13113456' `
-            'cmake;3.22.1'
+          # windows-2025 镜像已预装 platforms;android-37.0、build-tools;36.0.0、
+          # cmake 3.31.5（满足 3.22.1+）。唯一缺失的是项目 build.gradle 固定的
+          # ndkVersion 29.0.13113456，只需补装它。
+          & $sdkmanager 'ndk;29.0.13113456'
           if ($LASTEXITCODE -ne 0) { throw "sdkmanager install failed ($LASTEXITCODE)" }
 
           $ndkHome = Join-Path $env:ANDROID_HOME 'ndk\29.0.13113456'
