@@ -1,0 +1,97 @@
+name: build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install Android SDK components
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+          if (-not (Test-Path $sdkmanager)) {
+            throw "sdkmanager not found at: $sdkmanager"
+          }
+          ("y`n" * 30) | & $sdkmanager --licenses | Out-Null
+          & $sdkmanager `
+            'platforms;android-37' `
+            'build-tools;36.0.0' `
+            'ndk;29.0.13113456' `
+            'cmake;3.22.1'
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager install failed ($LASTEXITCODE)" }
+
+          $ndkHome = Join-Path $env:ANDROID_HOME 'ndk\29.0.13113456'
+          "ANDROID_NDK_HOME=$ndkHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install Rust target
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup target add aarch64-linux-android
+          if ($LASTEXITCODE -ne 0) { throw "rustup target add failed ($LASTEXITCODE)" }
+
+      - name: Configure release signing
+        shell: pwsh
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_STORE_PASSWORD: ${{ secrets.KEYSTORE_STORE_PASSWORD }}
+          KEYSTORE_KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('KEYSTORE_BASE64','KEYSTORE_STORE_PASSWORD','KEYSTORE_KEY_ALIAS','KEYSTORE_KEY_PASSWORD')) {
+            if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) {
+              throw "Missing required secret: $name"
+            }
+          }
+          function Escape-Prop([string]$v) {
+            return $v.Replace('\', '\\').Replace("`r", '').Replace("`n", '\n')
+          }
+          $ksPath = Join-Path $env:GITHUB_WORKSPACE 'release.jks'
+          [IO.File]::WriteAllBytes($ksPath, [Convert]::FromBase64String($env:KEYSTORE_BASE64))
+          $lines = @(
+            'storeFile=release.jks'
+            'storePassword=' + (Escape-Prop $env:KEYSTORE_STORE_PASSWORD)
+            'keyAlias=' + (Escape-Prop $env:KEYSTORE_KEY_ALIAS)
+            'keyPassword=' + (Escape-Prop $env:KEYSTORE_KEY_PASSWORD)
+          )
+          $propsPath = Join-Path $env:GITHUB_WORKSPACE 'keystore.properties'
+          [IO.File]::WriteAllLines($propsPath, $lines)
+          Write-Host "keystore.properties written; storeFile=release.jks"
+
+      - name: Assemble signed release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\tools\build_android.ps1 -Variant Release
+          if ($LASTEXITCODE -ne 0) { throw "assembleRelease failed ($LASTEXITCODE)" }
+
+      - name: Upload APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: out/apk/*.apk
+          if-no-files-found: error
+          archive: false
+
+      - name: Upload mapping
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: out/mapping/*.txt
+          if-no-files-found: error
+          archive: false
